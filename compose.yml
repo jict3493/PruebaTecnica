@@ -1,0 +1,136 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: ${POSTGRES_HOST}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - compliance_network
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d compliance" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  mongodb:
+    image: mongo:6.0
+    container_name: ${MONGO_HOST}
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD}
+    ports:
+      - "${MONGO_PORT}:27017"
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - compliance_network
+  #    healthcheck:
+  #      test: ["CMD", "mongosh", "--eval", "db.runCommand({ serverStatus: 1 })"]
+  #      interval: 5s
+  #      timeout: 5s
+  #      retries: 5
+  #      start_period: 30s
+  minio:
+    image: minio/minio
+    container_name: ${MINIO_HOST}
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD}
+    ports:
+      - "${MINIO_ENDPOINT_PORT}:9000"
+      - "${MINIO_DASHBOARD_PORT}:9001"
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - compliance_network
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:9000/minio/health/live" ]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+      start_period: 30s
+  mock-soap:
+    build: ./mock-soap
+    container_name: ${MOCK_SOAP_HOST}
+    ports:
+      - "${MOCK_SOAP_PORT}:8090"
+    networks:
+      - compliance_network
+
+  fastapi-doc-proc:
+    build: ./fastapi-doc-proc
+    container_name: ${FASTAPI_DOC_PROC_HOST}
+    ports:
+      - "${FASTAPI_DOC_PROC_PORT}:8000"
+    env_file:
+      - .env
+    networks:
+      - compliance_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  flask-soap-gateway:
+    build: ./flask-soap-gateway
+    container_name: ${FLASK_SOAP_GATEWAY_HOST}
+    ports:
+      - "${FLASK_SOAP_GATEWAY_PORT}:8001"
+    env_file:
+      - .env
+    networks:
+      - compliance_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+  #      mock-soap:
+  #        condition: service_healthy
+
+  express-bff:
+    build: ./express-bff
+    container_name: ${EXPRESS_BFF_HOST}
+    ports:
+      - "${EXPRESS_BFF_PORT}:4000"
+    env_file:
+      - .env
+    networks:
+      - compliance_network
+  #    depends_on:
+  #      mongodb:
+  #        condition: service_healthy
+  #      fastapi-doc-proc:
+  #        condition: service_healthy
+
+  react-frontend:
+    build: ./react-frontend
+    container_name: ${REACT_FRONTEND_HOST}
+    ports:
+      - "${REACT_FRONTEND_PORT}:3000"
+    env_file:
+      - .env
+    networks:
+      - compliance_network
+    depends_on:
+      express-bff:
+        condition: service_started
+    environment:
+      - VITE_BFF_URL=http://localhost:4000/notifications
+      - VITE_API_URL=http://localhost:4000/api/v1
+
+networks:
+  compliance_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  mongo_data:
+  minio_data:

@@ -1,0 +1,222 @@
+# .github/workflows/ci.yml
+name: CI Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # ─────────────────────────────────────────
+  # FastAPI - Document Processing
+  # ─────────────────────────────────────────
+  fastapi-lint-test:
+    name: FastAPI — Lint & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: fastapi-pip-${{ hashFiles('fastapi-doc-proc/requirements.txt') }}
+          restore-keys: fastapi-pip-
+
+      - name: Install dependencies
+        working-directory: ./fastapi-doc-proc
+        run: pip install -r requirements.txt
+
+      - name: Lint (flake8)
+        working-directory: ./fastapi-doc-proc
+        run: |
+          pip install flake8
+          flake8 . --max-line-length=120 --exclude=__pycache__,.venv
+
+      - name: Run tests
+        working-directory: ./fastapi-doc-proc
+        env:
+          DATABASE_URL: sqlite:///./test.db
+          STORAGE_ENDPOINT: http://localhost:9000
+          STORAGE_ACCESS_KEY: minioadmin
+          STORAGE_SECRET_KEY: minioadmin
+          STORAGE_BUCKET: documents-test
+          STORAGE_REGION: us-east-1
+        run: |
+          pip install pytest pytest-asyncio httpx
+          pytest tests/ -v --tb=short
+
+  # ─────────────────────────────────────────
+  # Flask - SOAP Gateway
+  # ─────────────────────────────────────────
+  flask-lint-test:
+    name: Flask — Lint & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: flask-pip-${{ hashFiles('flask-soap-gateway/requirements.txt') }}
+          restore-keys: flask-pip-
+
+      - name: Install dependencies
+        working-directory: ./flask-soap-gateway
+        run: pip install -r requirements.txt
+
+      - name: Lint (flake8)
+        working-directory: ./flask-soap-gateway
+        run: |
+          pip install flake8
+          flake8 . --max-line-length=120 --exclude=__pycache__,.venv
+
+      - name: Run tests
+        working-directory: ./flask-soap-gateway
+        env:
+          SOAP_ENDPOINT: http://localhost:8090
+          DATABASE_URL: sqlite:///./test.db
+        run: |
+          pip install pytest
+          pytest tests/ -v --tb=short
+
+  # ─────────────────────────────────────────
+  # Express BFF
+  # ─────────────────────────────────────────
+  express-lint-test:
+    name: Express — Lint & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Cache node_modules
+        uses: actions/cache@v4
+        with:
+          path: express-bff/node_modules
+          key: express-npm-${{ hashFiles('express-bff/package-lock.json') }}
+          restore-keys: express-npm-
+
+      - name: Install dependencies
+        working-directory: ./express-bff
+        run: npm ci
+
+      - name: Lint (ESLint)
+        working-directory: ./express-bff
+        run: npm run lint
+
+      - name: Type check
+        working-directory: ./express-bff
+        run: npm run type-check
+
+      - name: Run tests
+        working-directory: ./express-bff
+        run: npm test
+
+  # ─────────────────────────────────────────
+  # React Frontend
+  # ─────────────────────────────────────────
+  react-lint-test:
+    name: React — Lint & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Cache node_modules
+        uses: actions/cache@v4
+        with:
+          path: react-frontend/node_modules
+          key: react-npm-${{ hashFiles('react-frontend/package-lock.json') }}
+          restore-keys: react-npm-
+
+      - name: Install dependencies
+        working-directory: ./react-frontend
+        run: npm ci
+
+      - name: Lint (ESLint)
+        working-directory: ./react-frontend
+        run: npm run lint
+
+      - name: Type check
+        working-directory: ./react-frontend
+        run: npm run type-check
+
+      - name: Build
+        working-directory: ./react-frontend
+        run: npm run build
+
+  # ─────────────────────────────────────────
+  # Playwright
+  # ─────────────────────────────────────────
+  playwright:
+    name: Playwright — Integration Tests
+    runs-on: ubuntu-latest
+    needs: [fastapi-lint-test, flask-lint-test, express-lint-test, react-lint-test]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ hashFiles('react-frontend/package-lock.json') }}
+          restore-keys: playwright-
+
+      - name: Install dependencies
+        working-directory: ./react-frontend
+        run: npm ci
+
+      - name: Install Playwright browsers
+        working-directory: ./react-frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Start services
+        run: docker compose up -d --wait
+        timeout-minutes: 3
+
+      - name: Run Playwright tests
+        working-directory: ./react-frontend
+        run: npx playwright test
+
+      - name: Upload test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: react-frontend/playwright-report/
+          retention-days: 7
+
+      - name: Stop services
+        if: always()
+        run: docker compose down
